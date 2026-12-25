@@ -1,0 +1,3 @@
+- insert:
+    - id: windows-c-drive-cleanup
+      name: '@local/windows-c-drive-cleanup'

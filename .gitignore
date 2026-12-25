@@ -1,0 +1,10 @@
+# Local artifacts produced while running the skill
+relocation-logs/
+*-result.json
+*-dryrun.json
+*.log
+
+# OS clutter
+Thumbs.db
+Desktop.ini
+.DS_Store

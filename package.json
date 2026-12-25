@@ -1,0 +1,29 @@
+{
+  "name": "@local/windows-c-drive-cleanup",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Adds the windows-c-drive-cleanup skill for safely freeing Windows C: drive space and relocating inactive data with verified junctions.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "skill",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
