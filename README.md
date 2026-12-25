@@ -1,105 +1,80 @@
 # windows-c-drive-cleanup
 
-一个面向 Windows 10/11 的 **C 盘清理与安全转存 Skill**，同时打包为可直接安装的 **DeepSeek Harness（DSH）插件**。
+一个面向 Windows 10/11 的 **C 盘清理与安全转存 Skill**，同时提供可选的 DeepSeek Harness（DSH）插件封装。
 
-它把一次真实清理中验证过的流程固化为可复用技能：先只读盘点、清理可再生缓存；需要更多空间时，把非活跃的大文件/用户级程序数据校验后转存到另一块本地 NTFS 盘，并在原路径保留 NTFS 目录联接（junction）。
+它把一次真实清理中验证过的流程固化为可复用技能：先只读盘点、清理可再生缓存；需要更多空间时，把白名单内的非活跃大文件/用户级程序数据校验后转存到另一块本地 NTFS 盘，并在原路径保留 NTFS 目录联接（junction）。
 
-> 本仓库提供的是给 Agent 的操作指引和脚本，**启用插件或加载 Skill 本身不会自动删除、移动任何文件**。只有当你明确要求清理/转存时，Agent 才会按流程先预览再执行。
+> **权限定位（v1.1.0 起）**：本 Skill 是**仅用户可调用**的全局索引条目。它不出现在模型技能目录，模型不能用 `skill` 工具主动加载。只有用户在 DSH 输入框输入 `/windows-c-drive-cleanup` 才会加载。一次调用只授权只读盘点和**预览**；任何删除、转存、建立/删除 junction 都必须先展示预览，并等用户在后续消息明确确认。启用插件或加载 Skill 本身不会自动删除、移动任何文件。
 
-## 能力
+## 权限红线（脚本硬拒绝）
 
-- **只读盘点**：容量、大目录、硬链接、已有 junction、正在运行的应用、聊天记录实际位置。
-- **白名单缓存清理**：用户 Temp（默认只保留最近 24 小时）、DirectX/NVIDIA 着色器缓存、npm/pip 缓存、崩溃转储、Google 更新包缓存、NVIDIA OTA/旧安装包缓存等；只删内容、不删根目录，不跟随重解析点，跳过占用项。
-- **安全转存**：按 JSON 计划把明确列出的非活跃目录复制到目标盘 → 逐文件校验相对路径、文件数、大小、修改时间 → 可选全量 SHA-256 → 原目录改名备份 → 建立 junction → 经原路径验证 → 最后才删除备份。
-- **谨慎失败**：受保护/占用文件不绕过 ACL；拒绝处理含重解析点的源目录；中断、部分复制、残留锁定文件都会记录，不盲目覆盖。
-- **面向目标的预算**：目标 ≥70 GB / 理想 ≥100 GB，预留缓冲区并区分“逻辑大小”和实际可用空间增量。
+- 只允许只读盘点、白名单缓存清理（`clean-known-caches.ps1`，默认预览）和受约束的转存（`relocate-to-other-drive.ps1`，默认预览）。
+- 转存源路径必须在**当前用户目录**或 `C:\Users\Public` 的限定白名单内；`Videos` / `Pictures` 必须全量 SHA-256。
+- 永远拒绝：系统目录、`Program Files*`、`ProgramData`、个人文档/照片目录、回收站、凭据/密钥目录、聊天与通信应用数据、含运行中可执行文件的目录、含重解析点或位于 junction 之下的目录、同盘转存、非 NTFS/非固定盘目的地。
+- 不删个人数据，不绕过 ACL/占用，不提权、不结束进程、不联网、不读凭据。被拒绝即停止并报告，不换其他命令绕过。
+- 完整清单与强制层说明：[`skill/references/REDLINES.md`](skill/references/REDLINES.md)。
 
 ## 安装
 
-### 方式一：作为 DSH 插件安装（带图标、中文说明、启用开关）
+### 方式一：作为全局普通 Skill（推荐，仅用户 `/` 调用）
 
-本地插件安装使用目录链接，请把仓库放在一个**不会被移动或删除的固定位置**。
-
-```powershell
-New-Item -ItemType Directory -Force "$env:USERPROFILE\Documents\dsh-plugins" | Out-Null
-git clone https://github.com/dongguo2aa/windows-c-drive-cleanup.git "$env:USERPROFILE\Documents\dsh-plugins\windows-c-drive-cleanup"
-```
-
-然后打开 DSH：左侧 **插件 → 添加插件 → 安装第三方插件 → 本地目录**，选择 `windows-c-drive-cleanup` 文件夹。安装后「已安装插件」中会出现 **C 盘清理**，确认启用即可。
-
-也可以下载仓库 ZIP 解压到固定目录后，同样在 **插件 → 添加插件 → 安装第三方插件 → 本地目录** 选择解压目录。
-
-### 方式二：只作为普通 Skill 使用
-
-只需要仓库里的 `skill` 文件夹：
+把仓库里的 `skill` 文件夹放到用户级全局技能根：
 
 ```powershell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.dsh\skills" | Out-Null
 Copy-Item -Recurse -Force ".\skill" "$env:USERPROFILE\.dsh\skills\windows-c-drive-cleanup"
 ```
 
-确保最终路径是 `C:\Users\<你>\.dsh\skills\windows-c-drive-cleanup\SKILL.md`。如果只想在某个项目中使用，可放到该项目的 `.dsh\skills\windows-c-drive-cleanup\`。新开会话或重启 DSH 后即可使用。
+确保路径是 `C:\Users\<你>\.dsh\skills\windows-c-drive-cleanup\SKILL.md`。该目录位于全局技能索引，当前用户的所有 DSH profile 都能读取；但 frontmatter 的 `disable-model-invocation: true` 使模型目录不收录它。
+
+### 方式二：可选 DSH 插件（带图标、说明与启用开关）
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\Documents\dsh-plugins" | Out-Null
+git clone https://github.com/dongguo2aa/windows-c-drive-cleanup.git "$env:USERPROFILE\Documents\dsh-plugins\windows-c-drive-cleanup"
+```
+
+左侧 **插件 → 添加插件 → 安装第三方插件 → 本地目录**，选择该文件夹。插件读取 SKILL.md 的权限标记，以 `modelInvocable: false`、`userInvocable: true` 注册。本地安装是目录链接，安装后不要移动/删除目录。
 
 ## 使用
 
-在 DSH 中直接说：
+在 DSH 输入框中输入 `/windows-c-drive-cleanup`，再写请求。例如：
 
-> 用 windows-c-drive-cleanup 清理 C 盘，尽量留出 100 GB。
-
-也可以只让它先检查：
-
-> 用 windows-c-drive-cleanup 看看 C 盘哪些目录占空间最大，先不要改。
-
-技能内部的两个脚本默认都是**预览模式**，只有 Agent 传入 `-Execute` 才实际写入：
-
-```powershell
-# 只读预览白名单缓存清理
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\skill\scripts\clean-known-caches.ps1
-
-# 确认后执行清理
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\skill\scripts\clean-known-caches.ps1 -Execute
+```text
+/windows-c-drive-cleanup 先只读盘点 C 盘，不要修改任何文件。
+/windows-c-drive-cleanup 给出白名单缓存清理预览，我确认后再执行。
 ```
 
-转存需要一个 UTF-8 的 JSON 计划，每项包含 `name`、`path`、可选的 `fullHash`：
+看到预览后，如果认可，在**下一条用户消息**中明确说“确认执行这个预览”。未经此确认，Agent 不得传 `-Execute`。普通自然语言里只说“清理 C 盘”不会自动加载本 Skill。
 
-```powershell
-# 默认只预览
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\skill\scripts\relocate-to-other-drive.ps1 `
-  -PlanPath .\relocation-plan.json -DestinationRoot D:\C-Drive-Offload
+## 适用条件
 
-# 预览后确认执行
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\skill\scripts\relocate-to-other-drive.ps1 `
-  -PlanPath .\relocation-plan.json -DestinationRoot D:\C-Drive-Offload -Execute
-```
-
-## 适用条件与安全提醒
-
-- Windows 10/11，Windows PowerShell 5.1 兼容；脚本为纯 ASCII，不依赖额外模块。
-- 转存目标必须是另一块本机固定 **NTFS** 盘，且空间充足；**不要**对 `C:\`、整个用户目录或 `C:\Windows` 做联接。
-- 正在运行的应用（浏览器、当前 IDE、聊天程序等）数据不搬；聊天记录通常本来就在其他盘，会先确认。
-- 不删除系统文件、个人数据或回收站；不绕过 ACL、不提权。
-- 只从可信来源获取并运行；脚本会按你的指令删除可再生缓存或移动目录。重要数据请保留独立备份。
-- 转存后的实际数据在 `D:\C-Drive-Offload\`（或指定目录），原 C 盘路径是 junction，**不要改名、移动、删除该目标目录**。
+- Windows 10/11，Windows PowerShell 5.1 兼容；脚本纯 ASCII、无额外模块。
+- 转存目的地必须是另一块本机固定 NTFS 盘上的专用子目录，空间充足。
+- 转存后实际数据在目标盘（默认 `D:\C-Drive-Offload\`），原 C 路径为 junction；不要重命名/删除目标目录。
+- 本 Skill 的红线是 DSH 调用权限 + 附带脚本的自限制，**不是内核级沙箱**。若需强隔离，请给 Agent 配置受限 DSH 权限预设/独立低权限 Windows 账户，不要向不可信内容开放高权限会话。详见 `REDLINES.md`。
 
 ## 仓库结构
 
 ```text
 windows-c-drive-cleanup/
-├─ package.json / index.js / cordis.patch.yml   DSH Host-only 插件入口（注册 Skill）
-├─ locale/zh.json / locale/en.json              插件设置页显示文案
+├─ package.json / index.js / cordis.patch.yml   DSH 可选插件入口（按 frontmatter 注册用户专用 Skill）
+├─ locale/zh.json / locale/en.json              插件显示文案
 ├─ icon.svg                                     插件图标
 └─ skill/
-   ├─ SKILL.md                                  完整工作流、授权边界、陷阱
+   ├─ SKILL.md                                  完整工作流、权限红线、操作陷阱
    ├─ scripts/clean-known-caches.ps1            白名单缓存清理（默认预览）
-   ├─ scripts/relocate-to-other-drive.ps1       校验复制 + junction 转存（默认预览）
-   └─ references/case-2026-12-25.md             实测案例：C 盘 19.84 → 103.55 GB
+   ├─ scripts/relocate-to-other-drive.ps1       校验复制 + junction 转存（默认预览、硬编码红线）
+   └─ references/
+      ├─ REDLINES.md                            权限红线与执行边界
+      └─ case-2026-12-25.md                     实测案例：C 盘 19.84 → 103.55 GB
 ```
 
 ## 已验证情况
 
-- 清理脚本：预览与 `-Execute` 执行路径均已实测。
-- 转存脚本：合成目录的预览、实际复制、SHA-256、junction 建立、重复执行幂等跳过均通过自测。
-- 真实案例：27 个目录、63.46 GB 逻辑大小、438,064 个文件转存；C 盘可用空间从 44.41 GB 提升到 103.55 GB；视频目录 346 个文件全部 SHA-256 一致。
-- 插件：本机 DSH 0.3.0-rc.5 安装后运行中，可在「插件 → 已安装插件」中看到 **C 盘清理**。
+- v1.1.0：frontmatter 权限标记解析为 `modelInvocable: false, userInvocable: true`，模型技能目录不收录，用户 `/windows-c-drive-cleanup` 调用仍可用。
+- 红线自测：`Documents` 被硬拒绝且未建立 junction；`C:\Users\Public` 非个人临时目录在 `fullHash: true` 下可预览、复制、SHA-256、建立 junction，重复运行返回 `already_moved`。
+- 历史实测：清理脚本释放 24.62 GB；27 个目录、63.46 GB 逻辑大小、438,064 个文件转存；C 盘可用空间从 19.84 GB 提升到 103.55 GB；视频目录 346 个文件全部 SHA-256 一致。
+- 历史迁移中的聊天类/凭据类目录来自 v1.0.0；v1.1.0 起重新执行脚本一律拒绝，已是 junction 的旧项只返回 `already_moved`。
 
 > 本仓库未附开源许可证文件。如需允许他人复制、修改和再分发，请在仓库中补充合适的 LICENSE。

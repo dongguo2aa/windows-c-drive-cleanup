@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "C drive cleanup",
-    "description": "Provides the windows-c-drive-cleanup skill: preview safe cleanup of temporary files and regenerable caches on Windows C:, or relocate inactive large folders to another local drive using verified copies and NTFS junctions. This plugin supplies instructions only; enabling or loading the skill never deletes files by itself. Disable the plugin to remove the skill."
+    "description": "User-only windows-c-drive-cleanup skill: hidden from the model catalog and loaded only when the user invokes /windows-c-drive-cleanup. One invocation permits read-only inspection and previews only; deletes and relocations require explicit user confirmation and are restricted by hard-coded path allowlists, running-process checks, verification and a separate local NTFS destination. Enabling or loading alone changes nothing; disable the plugin to remove the skill."
   }
 }

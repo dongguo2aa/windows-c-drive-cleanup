@@ -109,6 +109,91 @@ function Save-Results {
     $summary | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $ResultPath -Encoding UTF8
 }
 
+# ---------------------------------------------------------------------------
+# Permission redlines (v1.1.0). These checks are intentionally hard-coded:
+# a plan cannot opt out, and a model cannot widen them through plan metadata.
+# ---------------------------------------------------------------------------
+$userHome = [System.IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\')
+$usersRoot = [System.IO.Path]::GetDirectoryName($userHome)
+$publicRoot = [System.IO.Path]::GetFullPath((Join-Path $usersRoot 'Public')).TrimEnd('\')
+
+function Test-WithinRoot {
+    param([string]$Candidate, [string]$Root)
+    if ($Candidate.Equals($Root, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    return $Candidate.StartsWith($Root + '\', [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Assert-RelocationRedlines {
+    param([string]$Source, [bool]$FullHash)
+
+    $srcRoot = [System.IO.Path]::GetPathRoot($Source)
+    if (-not $srcRoot.Equals($sysDrive + ':\', [System.StringComparison]::OrdinalIgnoreCase)) { throw 'REDLINE: source must be on the Windows system drive (C:).' }
+    $srcVolume = [System.IO.DriveInfo]::new($srcRoot)
+    if ($srcVolume.DriveType -ne [System.IO.DriveType]::Fixed) { throw 'REDLINE: source must be on a local fixed drive.' }
+    if ($srcVolume.Name.Equals($destVolume.Name, [System.StringComparison]::OrdinalIgnoreCase)) { throw 'REDLINE: destination must be on a different drive from the source.' }
+
+    $inHome = Test-WithinRoot -Candidate $Source -Root $userHome
+    $inPublic = Test-WithinRoot -Candidate $Source -Root $publicRoot
+    if (-not $inHome -and -not $inPublic) { throw 'REDLINE: source must be under the current user profile or the Public app-data root.' }
+    if ($Source.Equals($userHome, [System.StringComparison]::OrdinalIgnoreCase) -or $Source.Equals($publicRoot, [System.StringComparison]::OrdinalIgnoreCase)) { throw 'REDLINE: refusing to relocate an entire root directory.' }
+
+    if ($inPublic) {
+        $relPublic = $Source.Substring($publicRoot.Length + 1)
+        $firstPublic = @($relPublic -split '\\')[0]
+        $deniedPublic = @('Documents', 'Desktop', 'Downloads', 'Pictures', 'Music', 'Videos')
+        if ($deniedPublic -contains $firstPublic) { throw "REDLINE: personal Public directory is protected: $Source" }
+    } else {
+        $relHome = $Source.Substring($userHome.Length + 1)
+        $segments = @($relHome -split '\\')
+        $top = $segments[0]
+        $allowedTop = @('Videos', 'Pictures', '.gradle', '.vscode', '.lingma', '.qoder-cn', '.p2', 'AppData')
+        if ($allowedTop -notcontains $top) { throw "REDLINE: top-level user folder is not on the relocation allowlist: $top" }
+        if (($top -ieq 'Videos' -or $top -ieq 'Pictures') -and -not $FullHash) { throw "REDLINE: $top requires fullHash=true (SHA-256) before relocation." }
+        if ($top -ieq 'AppData') {
+            if ($segments.Count -lt 3) { throw 'REDLINE: refusing to relocate a broad AppData directory; name a specific app subfolder.' }
+            $area = $segments[1]
+            $app = $segments[2]
+            if ($area -notin @('Local', 'Roaming')) { throw "REDLINE: only AppData\Local and AppData\Roaming app caches may be relocated." }
+            if ($area -eq 'Local') {
+                $deniedLocal = @('Temp', 'Microsoft', 'Packages', 'Tencent', 'NVIDIA', 'OpenAI', 'Doubao', 'Feishu', 'DingTalk_91', 'Lenovo', 'CrashDumps', 'ConnectedDevicesPlatform', 'Comms', 'Publishers', 'VirtualStore')
+                if ($deniedLocal -contains $app) { throw "REDLINE: protected Local app-data directory: $app" }
+                if ($app -ieq 'Google') {
+                    if ($segments.Count -lt 4 -or $segments[3] -notmatch '^AndroidStudio') { throw 'REDLINE: under Local\Google only AndroidStudio* cache directories are allowed.' }
+                }
+                if ($app -ieq 'Programs') {
+                    if ($segments.Count -lt 4 -or @('Python', 'qq-play') -notcontains $segments[3]) { throw 'REDLINE: under Local\Programs only Python and qq-play may be relocated.' }
+                }
+            }
+            if ($area -eq 'Roaming') {
+                $deniedRoaming = @('Microsoft', 'Tencent', 'DingTalk', 'LarkShell', 'Feishu', 'QQEX', 'baidu', 'wps', 'kingsoft', 'Google', 'Mozilla', 'Code', 'Cursor', 'OpenAI', 'WorkBuddy', 'Seewo')
+                if ($deniedRoaming -contains $app) { throw "REDLINE: protected Roaming app-data directory or communication data: $app" }
+            }
+        }
+    }
+
+    # Never operate beneath an existing junction/symlink ancestor.
+    $parent = [System.IO.Path]::GetDirectoryName($Source)
+    while (-not [string]::IsNullOrEmpty($parent)) {
+        $attr = [System.IO.File]::GetAttributes($parent)
+        if ($attr -band [System.IO.FileAttributes]::ReparsePoint) { throw "REDLINE: a source ancestor is a reparse point: $parent" }
+        $up = [System.IO.Path]::GetDirectoryName($parent)
+        if ([string]::IsNullOrEmpty($up) -or $up -eq $parent) { break }
+        $parent = $up
+    }
+
+    # A directory containing the image of a currently running process is active; refuse it.
+    $needle = $Source.TrimEnd('\') + '\'
+    $processes = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
+    foreach ($process in $processes) {
+        if ($process.ExecutablePath) {
+            $exe = [string]$process.ExecutablePath
+            if ($exe.StartsWith($needle, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "REDLINE: source contains a running process executable ($($process.Name), PID $($process.ProcessId)): $exe"
+            }
+        }
+    }
+}
+
 $freeBeforeAll = [System.IO.DriveInfo]::new($sysDrive).AvailableFreeSpace
 $dFreeBeforeAll = $destVolume.AvailableFreeSpace
 
@@ -157,6 +242,7 @@ foreach ($target in $targets) {
             }
             throw 'source is a reparse point to another location; refusing to touch it'
         }
+        Assert-RelocationRedlines -Source $src -FullHash $wantHash
         if (Test-Path -LiteralPath $dest) { throw "destination already exists (partial copy from an interrupted run?): $dest" }
         if (Test-Path -LiteralPath $backup) { throw "backup path already exists (interrupted move?): $backup" }
 

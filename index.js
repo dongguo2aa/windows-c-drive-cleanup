@@ -12,14 +12,20 @@ if (!match) throw new Error('windows-c-drive-cleanup: SKILL.md is missing its fr
 const descriptionMatch = /^description:\s*(.+)$/m.exec(match[1])
 if (!descriptionMatch) throw new Error('windows-c-drive-cleanup: SKILL.md is missing its description')
 const description = descriptionMatch[1].trim()
+const readBoolean = (key, fallback) => {
+  const value = new RegExp(`^${key}:\\s*(true|false)\\s*$`, 'mi').exec(match[1])
+  return value ? value[1].toLowerCase() === 'true' : fallback
+}
+const disableModelInvocation = readBoolean('disable-model-invocation', false)
+const userInvocable = readBoolean('user-invocable', true)
 
 const skill = Object.freeze({
   name: 'windows-c-drive-cleanup',
   description,
-  content: match[2],
+  content: match[2].replace(/^\s*\r?\n/, ''),
   source: 'bundled',
   provider: 'windows-c-drive-cleanup',
-  invocation: { modelInvocable: true, userInvocable: true },
+  invocation: { modelInvocable: !disableModelInvocation, userInvocable },
   resourceBase: { kind: 'directory', path: SKILL_ROOT },
   path: SKILL_FILE,
 })

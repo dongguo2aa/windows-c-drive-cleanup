@@ -1,15 +1,19 @@
 ---
 name: windows-c-drive-cleanup
 description: 当用户要求清理 C 盘、释放 Windows 系统盘空间、排查 C 盘大文件，或把大文件、缓存、用户级程序转存到其他盘时使用。覆盖只读盘点、可重建缓存清理、校验后复制加目录联接的透明转存，以及 70/100 GB 空间目标。
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # Windows C 盘清理与安全转存
 
 目标：在**不丢个人数据、不破坏已安装软件**的前提下，把 C 盘可用空间提升到用户要求的档位。常见要求是 ≥70 GB、理想 ≥100 GB。先测量再操作；清理缓存和转存大目录是两种不同授权，不要混为一谈。
 
+> **调用权限红线（v1.1.0 起强制）**：本 Skill 是全局索引中的**仅用户可调用**条目。它不出现在模型技能目录里，模型不能通过 `skill` 工具主动加载。只有用户在输入框用 `/windows-c-drive-cleanup` 明确发起时才会注入本说明。**一次调用只授权只读盘点与预览；任何删除、转存、建立/删除 junction 都必须先把预览结果给用户，并等用户在后续消息中明确确认后才能传 `-Execute`。** 用户没有确认时，只能继续只读或停止。脚本层的硬限制见 [references/REDLINES.md](references/REDLINES.md)；不要修改脚本或权限配置去绕过红线。
+
 ## 硬性规则（动手前先读）
 
-1. **加载本技能不等于授权删除。** 只有用户明确要求清理/释放空间/转存时才执行修改。用户只问方案或容量时，只做只读盘点并汇报。
+1. **调用本技能只授权只读盘点与预览，不等于授权删除。** 任何写入动作都需要用户在看过预览后另行明确确认。用户只问方案或容量时，只做只读盘点并汇报。
 2. **个人数据默认只搬不删。** 照片、视频、文档、录屏、聊天数据库、游戏存档、回收站内容一律不删。回收站含个人材料时不要清空。
 3. **不删系统关键文件。** `pagefile.sys`、`hiberfil.sys`、`WinSxS`、`Windows\Installer`、`Program Files`、`ProgramData` 中的安装数据库不能当垃圾删。不要手删 WinSxS；需要管理员权限的 DISM 清理只作为可选建议。
 4. **不绕过 ACL，不结束用户正在使用的应用来强行搬迁。** 受保护/占用文件删除失败就跳过并记录。非管理员会话通常无法写 `C:\Program Files`、`C:\Program Files (x86)`、`C:\ProgramData\Microsoft\VisualStudio`；直接报告限制，不要尝试提权或改所有权。
@@ -17,6 +21,7 @@ description: 当用户要求清理 C 盘、释放 Windows 系统盘空间、排�
 6. **只用 NTFS 目录联接（junction）到本机固定 NTFS 盘。** 不要用网络盘、U 盘、exFAT，也不要对 `C:\` 或整个用户目录做联接。目标盘要有充足余量（至少待搬数据 + 20 GB 更稳妥）。
 7. **任何批量删除/搬迁先预览，后执行。** 长任务放后台并记录状态；中途失败先盘点现场，不能盲目重跑覆盖。
 8. **脚本在 Windows PowerShell 5.1 下要用进程级执行策略运行**：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<skill-base>\scripts\..."`。不要改用户全局执行策略。
+9. **红线由脚本硬拒绝，不靠模型自觉。** 不得修改/替换脚本、计划或环境变量来绕过路径白名单、禁止目录、活动进程检查、同盘拒绝和反解析点检查；如被拒绝，直接报告原因，不得换用其他命令达到同样目的。
 
 ## 流程
 
@@ -74,9 +79,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<skill-base>\scripts\cl
 
 按“收益大、风险低、非活跃”排序：
 
-1. **大媒体/录屏**：如 `C:\Users\<user>\Videos` 的游戏高光，一次可搬 20–30 GB。计划里设 `"fullHash": true`，脚本会对每个文件做 SHA-256。
-2. **非活跃的大型用户级环境/工具缓存**：如 `.openscience`（Conda 环境）、`C:\Users\Public\<工具目录>`、`.gradle`、`.vscode`、`.lingma`、`.qoder-cn`、`.p2`、用户目录下的 Python、Android Studio/JetBrains 缓存。当前没在运行的才搬。
-3. **非活跃应用数据/旧缓存**：旧版微信运行组件、钉钉/飞书旧用户数据、豆包 User Data、QQEX、ACLOS、BambuStudio、QQ 音乐、腾讯会议、抖音系缓存、百度网盘等。只搬明确未运行的目录；活跃聊天数据库不动。
+1. **大媒体/录屏**：如 `C:\Users\<user>\Videos` 的游戏高光，一次可搬 20–30 GB。`Videos`、`Pictures` 在计划里必须设 `"fullHash": true`（否则硬拒绝），脚本会对每个文件做 SHA-256。
+2. **非活跃的大型用户级工具缓存**：如 `.gradle`、`.vscode`、`.lingma`、`.qoder-cn`、`.p2`、用户目录下 Python（`AppData\Local\Programs\Python`）、Android Studio/JetBrains 缓存、`C:\Users\Public\<非个人工具目录>`。当前没在运行的才搬。含凭据的目录（`.ssh`、`.gnupg`、`.aws`、`.config`、`.dsh`、`.codex`、`.workbuddy`、`.cache`、`.openscience`）一律拒绝。
+3. **非活跃应用缓存**：如 `AppData\Local\bililive`、`AppData\Local\JetBrains`、`AppData\Local\Meitu`、`AppData\Local\TslGame`、`AppData\Local\BambuStudio`、`AppData\Roaming\BambuStudio`、`AppData\Roaming\Hujiang`、`AppData\Local\Programs\qq-play` 等。微信/QQ/钉钉/飞书等通信与聊天数据目录一律拒绝；活跃应用数据库不动。
 4. **不要选的**：正在运行程序的目录、`Steam\htmlcache` 等含受 ACL 保护的 `WidevineCdm` 的目录、`Lenovo` 正在运行的服务数据、`C:\Windows` 下任何目录、`ProgramData\VisualStudio` 安装数据库。`WeGame` 因受保护子目录拒绝访问已实测不可整套搬。
 5. 对每个候选记录预期大小、文件数、关联进程、最后修改时间；总计取**逻辑大小**并预留缓冲（硬链接会缩水，见下）。
 
