@@ -6,6 +6,8 @@ param(
 )
 
 # Relocate explicitly listed, INACTIVE directories to another local NTFS drive.
+# v1.2.0: walk-error collection, timestamp tolerance, backup verification before
+# deletion, cmd shell metacharacter guard, and current-working-directory redline.
 #
 # Safety model:
 #   preview by default; -Execute performs the move;
@@ -45,27 +47,37 @@ foreach ($t in $targets) {
 $script:logDir = Join-Path (Split-Path -Path $ResultPath -Parent) 'relocation-logs'
 $script:results = [System.Collections.Generic.List[object]]::new()
 
+# Robocopy / NTFS timestamp precision can differ by up to ~2 seconds across
+# volumes; size and relative path are still compared exactly, and fullHash
+# still verifies SHA-256 for every file.
+$MtimeToleranceTicks = 20000000L
+
 function Get-Manifest {
     param([string]$Root)
     $files = [System.Collections.Generic.Dictionary[string,string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $reparse = 0
     $bytes = 0L
+    $walkErrors = [System.Collections.Generic.List[string]]::new()
     $stack = [System.Collections.Generic.Stack[string]]::new()
     $stack.Push($Root)
     $prefixLen = $Root.TrimEnd('\').Length + 1
     while ($stack.Count -gt 0) {
         $dir = $stack.Pop()
-        foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($dir)) {
-            $attr = [System.IO.File]::GetAttributes($entry)
-            if ($attr -band [System.IO.FileAttributes]::ReparsePoint) { $reparse++; continue }
-            if ($attr -band [System.IO.FileAttributes]::Directory) { $stack.Push($entry); continue }
-            $fi = [System.IO.FileInfo]::new($entry)
-            $rel = $entry.Substring($prefixLen)
-            $files[$rel] = ('{0}|{1}' -f $fi.Length, $fi.LastWriteTimeUtc.Ticks)
-            $bytes += $fi.Length
+        try { $entries = [System.IO.Directory]::GetFileSystemEntries($dir) }
+        catch { $walkErrors.Add("$dir :: $($_.Exception.GetType().Name)"); continue }
+        foreach ($entry in $entries) {
+            try {
+                $attr = [System.IO.File]::GetAttributes($entry)
+                if ($attr -band [System.IO.FileAttributes]::ReparsePoint) { $reparse++; continue }
+                if ($attr -band [System.IO.FileAttributes]::Directory) { $stack.Push($entry); continue }
+                $fi = [System.IO.FileInfo]::new($entry)
+                $rel = $entry.Substring($prefixLen)
+                $files[$rel] = ('{0}|{1}' -f $fi.Length, $fi.LastWriteTimeUtc.Ticks)
+                $bytes += $fi.Length
+            } catch { $walkErrors.Add("$entry :: $($_.Exception.GetType().Name)") }
         }
     }
-    [pscustomobject]@{ Files = $files; Count = $files.Count; Bytes = $bytes; Reparse = $reparse }
+    [pscustomobject]@{ Files = $files; Count = $files.Count; Bytes = $bytes; Reparse = $reparse; WalkErrors = @($walkErrors) }
 }
 
 function Compare-Manifests {
@@ -76,9 +88,15 @@ function Compare-Manifests {
         if (-not $Destination.Files.ContainsKey($kv.Key)) {
             $result.Missing++
             if ($result.Samples.Count -lt 5) { $result.Samples += ('missing: ' + $kv.Key) }
-        } elseif ($Destination.Files[$kv.Key] -ne $kv.Value) {
-            $result.Different++
-            if ($result.Samples.Count -lt 5) { $result.Samples += ('different: ' + $kv.Key) }
+        } else {
+            $s = [string]$kv.Value -split '\|'
+            $d = [string]$Destination.Files[$kv.Key] -split '\|'
+            $sizeDiff = ([long]$s[0] -ne [long]$d[0])
+            $tickDiff = [Math]::Abs(([long]$s[1]) - ([long]$d[1]))
+            if ($sizeDiff -or $tickDiff -gt $MtimeToleranceTicks) {
+                $result.Different++
+                if ($result.Samples.Count -lt 5) { $result.Samples += ('different: ' + $kv.Key) }
+            }
         }
     }
     foreach ($kv in $Destination.Files.GetEnumerator()) {
@@ -89,6 +107,11 @@ function Compare-Manifests {
     }
     $result.Ok = ($result.Missing -eq 0 -and $result.Extra -eq 0 -and $result.Different -eq 0 -and $Source.Count -eq $Destination.Count)
     [pscustomobject]$result
+}
+
+function Test-CmdSafePath {
+    param([string]$Path)
+    return ($Path -notmatch '["%&^|<>\r\n]')
 }
 
 function Get-Sha256 {
@@ -192,6 +215,12 @@ function Assert-RelocationRedlines {
             }
         }
     }
+
+    # Never relocate the directory the caller is currently working in.
+    $cwd = [System.IO.Path]::GetFullPath((Get-Location).Path).TrimEnd('\')
+    if (Test-WithinRoot -Candidate $cwd -Root $Source) {
+        throw "REDLINE: source contains the current working directory: $cwd"
+    }
 }
 
 $freeBeforeAll = [System.IO.DriveInfo]::new($sysDrive).AvailableFreeSpace
@@ -235,6 +264,7 @@ foreach ($target in $targets) {
                 $existing = Get-Manifest -Root $dest
                 $rec.Bytes = $existing.Bytes; $rec.Files = $existing.Count; $rec.MetadataVerified = $true; $rec.JunctionCreated = $true; $rec.BackupRemoved = $true
                 $rec.Status = 'already_moved'
+                if ($existing.WalkErrors.Count -gt 0) { $rec.Error = "already_moved; destination has $($existing.WalkErrors.Count) unreadable entries" }
                 Write-Output ("  already a junction to this destination; skipped ({0} files, {1:N3} GB)" -f $rec.Files,($rec.Bytes/1GB))
                 $sw.Stop(); $rec.Seconds = [math]::Round($sw.Elapsed.TotalSeconds,1); $rec.FreeAfterBytes = [System.IO.DriveInfo]::new($sysDrive).AvailableFreeSpace
                 $script:results.Add([pscustomobject]$rec); Save-Results
@@ -247,6 +277,7 @@ foreach ($target in $targets) {
         if (Test-Path -LiteralPath $backup) { throw "backup path already exists (interrupted move?): $backup" }
 
         $srcMan = Get-Manifest -Root $src
+        if ($srcMan.WalkErrors.Count -gt 0) { throw "source manifest has $($srcMan.WalkErrors.Count) unreadable entries; refusing to move" }
         $rec.Bytes = $srcMan.Bytes; $rec.Files = $srcMan.Count; $rec.Reparse = $srcMan.Reparse
         if ($srcMan.Reparse -ne 0) { throw "source contains $($srcMan.Reparse) reparse point(s); refusing to move it wholesale" }
         if (-not $Execute) {
@@ -269,6 +300,7 @@ foreach ($target in $targets) {
         Write-Output ("  copied: robocopy exit {0}, {1:N3} GB" -f $rec.RobocopyExit,($srcMan.Bytes/1GB))
 
         $dstMan = Get-Manifest -Root $dest
+        if ($dstMan.WalkErrors.Count -gt 0) { throw "destination manifest has $($dstMan.WalkErrors.Count) unreadable entries; refusing to proceed" }
         $cmp = Compare-Manifests -Source $srcMan -Destination $dstMan
         if (-not $cmp.Ok) { throw ("metadata verification failed: missing={0} extra={1} different={2} samples={3}" -f $cmp.Missing,$cmp.Extra,$cmp.Different,($cmp.Samples -join '; ')) }
         $rec.MetadataVerified = $true
@@ -303,19 +335,30 @@ foreach ($target in $targets) {
         }
 
         $through = Get-Manifest -Root $src
-        if ($through.Count -ne $srcMan.Count -or $through.Bytes -ne $srcMan.Bytes) { throw 'post-junction verification failed' }
+        if ($through.WalkErrors.Count -gt 0 -or $through.Count -ne $srcMan.Count -or $through.Bytes -ne $srcMan.Bytes) { throw 'post-junction verification failed' }
         Write-Output ("  junction active: {0} -> {1}" -f $src,$dest)
 
-        try { [System.IO.Directory]::Delete($backup, $true) } catch { & cmd.exe /c rd /s /q "$backup" | Out-Null }
-        if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
-        if (Test-Path -LiteralPath $backup) { & attrib.exe -R -S -H "$backup\*" /S /D | Out-Null; & cmd.exe /c rd /s /q "$backup" | Out-Null }
-        if (Test-Path -LiteralPath $backup) {
-            $left = [long](Get-ChildItem -LiteralPath $backup -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-            $rec.BackupBytesRemaining = $left
+        # Verify the backup itself before deleting: the junction view is not
+        # sufficient evidence that the original backup directory is intact.
+        $backupMan = Get-Manifest -Root $backup
+        $backupIntact = ($backupMan.WalkErrors.Count -eq 0 -and $backupMan.Count -eq $srcMan.Count -and $backupMan.Bytes -eq $srcMan.Bytes)
+        if (-not $backupIntact) {
+            $rec.BackupBytesRemaining = $backupMan.Bytes
             $rec.Status = 'moved_with_residue'
-            $rec.Error = "Junction is active, but a locked backup residue remains on source drive: $backup ($left bytes)"
+            $rec.Error = "Backup manifest differs from source; keeping backup untouched for inspection: $backup"
         } else {
-            $rec.BackupRemoved = $true; $rec.Status = 'moved'
+            $cmdSafe = Test-CmdSafePath -Path $backup
+            try { [System.IO.Directory]::Delete($backup, $true) } catch { if ($cmdSafe) { & cmd.exe /c rd /s /q "$backup" | Out-Null } }
+            if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $backup -and $cmdSafe) { & attrib.exe -R -S -H "$backup\*" /S /D | Out-Null; & cmd.exe /c rd /s /q "$backup" | Out-Null }
+            if (Test-Path -LiteralPath $backup) {
+                $left = [long](Get-ChildItem -LiteralPath $backup -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+                $rec.BackupBytesRemaining = $left
+                $rec.Status = 'moved_with_residue'
+                $rec.Error = "Junction is active, but a locked backup residue remains on source drive: $backup ($left bytes)"
+            } else {
+                $rec.BackupRemoved = $true; $rec.Status = 'moved'
+            }
         }
         $srcRenamed = $false
     } catch {

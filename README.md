@@ -4,14 +4,14 @@
 
 它把一次真实清理中验证过的流程固化为可复用技能：先只读盘点、清理可再生缓存；需要更多空间时，把白名单内的非活跃大文件/用户级程序数据校验后转存到另一块本地 NTFS 盘，并在原路径保留 NTFS 目录联接（junction）。
 
-> **权限定位（v1.1.0 起）**：本 Skill 是**仅用户可调用**的全局索引条目。它不出现在模型技能目录，模型不能用 `skill` 工具主动加载。只有用户在 DSH 输入框输入 `/windows-c-drive-cleanup` 才会加载。一次调用只授权只读盘点和**预览**；任何删除、转存、建立/删除 junction 都必须先展示预览，并等用户在后续消息明确确认。启用插件或加载 Skill 本身不会自动删除、移动任何文件。
+> **权限定位（v1.1.0 起，v1.2.0 加固）**：本 Skill 是**仅用户可调用**的全局索引条目。它不出现在模型技能目录，模型不能用 `skill` 工具主动加载。只有用户在 DSH 输入框输入 `/windows-c-drive-cleanup` 才会加载。一次调用只授权只读盘点和**预览**；任何删除、转存、建立/删除 junction 都必须先展示预览，并等用户在后续消息明确确认。启用插件或加载 Skill 本身不会自动删除、移动任何文件。脚本外命令同样受红线约束，不得借机绕过白名单。
 
 ## 权限红线（脚本硬拒绝）
 
 - 只允许只读盘点、白名单缓存清理（`clean-known-caches.ps1`，默认预览）和受约束的转存（`relocate-to-other-drive.ps1`，默认预览）。
-- 转存源路径必须在**当前用户目录**或 `C:\Users\Public` 的限定白名单内；`Videos` / `Pictures` 必须全量 SHA-256。
-- 永远拒绝：系统目录、`Program Files*`、`ProgramData`、个人文档/照片目录、回收站、凭据/密钥目录、聊天与通信应用数据、含运行中可执行文件的目录、含重解析点或位于 junction 之下的目录、同盘转存、非 NTFS/非固定盘目的地。
-- 不删个人数据，不绕过 ACL/占用，不提权、不结束进程、不联网、不读凭据。被拒绝即停止并报告，不换其他命令绕过。
+- 转存源路径必须是 C 盘上**当前用户目录的白名单顶层**（`Videos`/`Pictures`/`.gradle`/`.vscode`/`.lingma`/`.qoder-cn`/`.p2`/`AppData`）或 `C:\Users\Public` 非个人目录；`AppData` 仅允许 `Local`/`Roaming` 的具体应用子目录（黑名单排除敏感项）；`Videos` / `Pictures` 必须全量 SHA-256。
+- 永远拒绝：系统目录、`Program Files*`、`ProgramData`、个人文档/照片目录、回收站、凭据/密钥目录、聊天与通信应用数据、含运行中可执行文件的目录、当前工作目录、含重解析点或位于 junction 之下的目录、同盘转存、非 NTFS/非固定盘目的地。
+- 不删个人数据，不绕过 ACL/占用，不提权、不结束进程、不联网、不读凭据。被拒绝即停止并报告，不换其他命令（含脚本外 `Rename-Item`/`Remove-Item`/`rd`）绕过。
 - 完整清单与强制层说明：[`skill/references/REDLINES.md`](skill/references/REDLINES.md)。
 
 ## 安装
@@ -53,6 +53,7 @@ git clone https://github.com/dongguo2aa/windows-c-drive-cleanup.git "$env:USERPR
 - 转存目的地必须是另一块本机固定 NTFS 盘上的专用子目录，空间充足。
 - 转存后实际数据在目标盘（默认 `D:\C-Drive-Offload\`），原 C 路径为 junction；不要重命名/删除目标目录。
 - 本 Skill 的红线是 DSH 调用权限 + 附带脚本的自限制，**不是内核级沙箱**。若需强隔离，请给 Agent 配置受限 DSH 权限预设/独立低权限 Windows 账户，不要向不可信内容开放高权限会话。详见 `REDLINES.md`。
+- 日后要把已转存目录搬回 C 盘时，按 `SKILL.md` §6 撤销 junction；**禁止对 junction 使用 `Remove-Item -Recurse` 或 `rd /s /q`**，撤销属于独立写入授权，需要用户单独确认。
 
 ## 仓库结构
 
@@ -72,9 +73,12 @@ windows-c-drive-cleanup/
 
 ## 已验证情况
 
+- v1.2.0：两个脚本通过 PowerShell Parser 语法检查且保持纯 ASCII；红线函数 12 项路径/同盘/全量哈希判定用例全部通过；清单比较容差（±2 秒）与 `cmd` 特殊字符防护单测通过；删除了 `SKILL.md` 中脚本外清理安装临时目录的口子，并补充 junction 撤销流程。
 - v1.1.0：frontmatter 权限标记解析为 `modelInvocable: false, userInvocable: true`，模型技能目录不收录，用户 `/windows-c-drive-cleanup` 调用仍可用。
 - 红线自测：`Documents` 被硬拒绝且未建立 junction；`C:\Users\Public` 非个人临时目录在 `fullHash: true` 下可预览、复制、SHA-256、建立 junction，重复运行返回 `already_moved`。
 - 历史实测：清理脚本释放 24.62 GB；27 个目录、63.46 GB 逻辑大小、438,064 个文件转存；C 盘可用空间从 19.84 GB 提升到 103.55 GB；视频目录 346 个文件全部 SHA-256 一致。
 - 历史迁移中的聊天类/凭据类目录来自 v1.0.0；v1.1.0 起重新执行脚本一律拒绝，已是 junction 的旧项只返回 `already_moved`。
 
-> 本仓库未附开源许可证文件。如需允许他人复制、修改和再分发，请在仓库中补充合适的 LICENSE。
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。

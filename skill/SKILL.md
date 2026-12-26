@@ -9,6 +9,8 @@ user-invocable: true
 
 目标：在**不丢个人数据、不破坏已安装软件**的前提下，把 C 盘可用空间提升到用户要求的档位。常见要求是 ≥70 GB、理想 ≥100 GB。先测量再操作；清理缓存和转存大目录是两种不同授权，不要混为一谈。
 
+> **v1.2.0 补强**：脚本外命令同样受红线约束（不得自行清理安装临时目录、失败副本或手工建/删 junction）；需要撤销已转存目录时见 §6，撤销同样需要独立的用户确认。
+
 > **调用权限红线（v1.1.0 起强制）**：本 Skill 是全局索引中的**仅用户可调用**条目。它不出现在模型技能目录里，模型不能通过 `skill` 工具主动加载。只有用户在输入框用 `/windows-c-drive-cleanup` 明确发起时才会注入本说明。**一次调用只授权只读盘点与预览；任何删除、转存、建立/删除 junction 都必须先把预览结果给用户，并等用户在后续消息中明确确认后才能传 `-Execute`。** 用户没有确认时，只能继续只读或停止。脚本层的硬限制见 [references/REDLINES.md](references/REDLINES.md)；不要修改脚本或权限配置去绕过红线。
 
 ## 硬性规则（动手前先读）
@@ -21,7 +23,7 @@ user-invocable: true
 6. **只用 NTFS 目录联接（junction）到本机固定 NTFS 盘。** 不要用网络盘、U 盘、exFAT，也不要对 `C:\` 或整个用户目录做联接。目标盘要有充足余量（至少待搬数据 + 20 GB 更稳妥）。
 7. **任何批量删除/搬迁先预览，后执行。** 长任务放后台并记录状态；中途失败先盘点现场，不能盲目重跑覆盖。
 8. **脚本在 Windows PowerShell 5.1 下要用进程级执行策略运行**：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<skill-base>\scripts\..."`。不要改用户全局执行策略。
-9. **红线由脚本硬拒绝，不靠模型自觉。** 不得修改/替换脚本、计划或环境变量来绕过路径白名单、禁止目录、活动进程检查、同盘拒绝和反解析点检查；如被拒绝，直接报告原因，不得换用其他命令达到同样目的。
+9. **红线由脚本硬拒绝，不靠模型自觉，且同样约束脚本外的命令。** 不得修改/替换脚本、计划或环境变量来绕过路径白名单、禁止目录、活动进程检查、同盘拒绝和反解析点检查；如被拒绝，直接报告原因，不得换用其他命令（包括 `Rename-Item`、`Remove-Item`、`rd`、手工建/删 junction、改 ACL）达到同样目的。
 
 ## 流程
 
@@ -73,7 +75,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<skill-base>\scripts\cl
 - 实测一轮清理可释放约 24.6 GB（19.84 → 44.41 GB 可用）。
 - 用户 Temp 只清早于 24 小时的文件；正在运行的安装器/VSCode 等最近写入的临时文件可能很多，不要为凑数强删。
 - 执行后重新读 `Get-Volume C`。脚本 JSON 里有逐项 `DeletedBytes`、`FailedFiles`、`ActualFreedBytes`。
-- 脚本外若发现明确可删的残留安装临时目录（例如无进程占用、长时间不再写入的 Visual Studio 安装临时目录），先用 `Rename-Item` 改名做无锁探测，再删除；若改名失败就放弃。**不要删还有安装进程或最近仍在写入的目录。**
+- 脚本外若发现残留安装临时目录（例如无进程占用、长时间不再写入的 Visual Studio 安装临时目录），**只记录路径、大小、最后写入时间与关联进程并汇报给用户**，由用户决定是否自行删除。不得在本技能流程中用 `Rename-Item`、`Remove-Item` 等脚本外命令做无锁探测并删除，这属于绕过白名单红线。
 
 ### 3. 需要更多空间时：选择转存候选
 
@@ -96,7 +98,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<skill-base>\scripts\cl
 ]
 ```
 
-- `path` 必须是绝对路径、已存在、是目录；目录内不能含重解析点（脚本会报错拒绝处理）。`name` 用于日志，建议英文短名。不要写进 `C:\Windows` 或用户根目录。
+- `path` 必须是绝对路径、已存在、是目录；目录内不能含重解析点（脚本会报错拒绝处理）。`name` 用于日志，建议英文短名。**允许的源路径由脚本硬编码红线强制（见 `references/REDLINES.md`）：系统目录、个人文档/媒体、凭据、聊天与通信数据等一律硬拒绝；被拒绝就停止并报告，不要改路径重试或换工具绕过。**
 - 默认目标是 `D:\C-Drive-Offload`，可 `-DestinationRoot` 指定其他专用子目录。脚本会保留相对 C 的路径并集中存放，如 `D:\C-Drive-Offload\Users\<user>\Videos`。**不要把目的地设为盘符根目录。**
 
 先预览：
@@ -136,16 +138,28 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<skill-base>\scripts\re
 
 - `Get-Volume C` 确认实际可用空间；同时看脚本 `ActualFreedBytes`（工具期间其他程序也会写盘，与脚本删除量可能略有差异）。
 - 校验所有成功项：源路径应为 `ReparsePoint` junction，`Target` 等于预期 D 路径；目标确实存在；抽查经原路径能读到文件。脚本已逐项复走清单，但汇报前独立确认一次更稳妥。
-- 检查失败项和备份残留。仅当确定该残留属于本次从源复制出的半成品，才可清理 D 上的失败副本；源目录此时仍完整。
+- 检查失败项和备份残留。**不要把失败副本或残留当成"顺手清理"的目标**：向用户报告具体路径、大小和处理建议，由用户明确确认后再单独处理；源目录此时仍完整。只有在用户明确确认某残留属于本次复制出的半成品时，才可清理 D 上对应副本。
 - 如果仍低于目标：可再做一轮白名单清理或补几个安全的非活跃目录。**绝不能为追数字去删个人文件/回收站/系统文件。** 达不到就如实报告差额和可选方案（管理员磁盘清理、DISM、关闭休眠等需用户自行决定）。
 - 在目的地根放 `README.txt`，说明“数据实际在此，C 盘原路径是 junction，勿改名/移动/删除/格式化 D 盘”。不要把这个 README 写到 C 的 junction 源路径里（除非确认不会覆盖）。
 - 给用户最终报告：清理前/后可用空间、转存逻辑总量与文件数、主要类别、实际释放、失败/保留项、D 盘位置及注意事项。重要个人数据仍建议独立备份。
 
-## 本机实测校准（2026-12-25）
+### 6. 撤销转存（把 junction 还原为真实目录）
+
+用户日后想把已转存的目录搬回 C 盘时，按以下顺序操作；**撤销属于新的写入授权，必须先展示计划并获得用户明确确认，本技能的两个脚本都不执行撤销**：
+
+1. 用 `Get-Item -LiteralPath <源路径> -Force | Select-Object Attributes,LinkType,Target` 确认它是 junction 且 `Target` 指向 `D:\C-Drive-Offload\...`；确认 C 盘剩余空间能容纳实际数据（逻辑大小 + 缓冲）。
+2. **禁止对 junction 使用 `Remove-Item -Recurse` 或 `rd /s /q`**：这类命令可能穿透链接删掉 D 盘真实数据。只删除链接本身：`cmd /c rmdir "<源路径>"`，或 `Remove-Item -LiteralPath "<源路径>" -Force`（**不加 `-Recurse`**）。
+3. 若第 2 步提示目录非空/被占用，立即停止并排查占用进程，不要改用强制删除或改 ACL。
+4. 链接删除后，把 D 盘对应目录整体移回原路径，并对比文件数与总字节数。
+5. 复核原路径已是普通目录、D 盘目标已不存在、应用可正常读写；最后才考虑删除目的地根目录的 `README.txt`。
+
+## 本机实测校准（2026-12-25，v1.0.0 历史记录）
+
+> **仅作背景，不是计划模板**：以下目录清单来自 v1.0.0 时期的实测。自 v1.1.0 起，其中涉及的聊天/通信/凭据类目录已被脚本硬拒绝；当时完成的 junction 只返回 `already_moved`，不得据此为新计划挑选目录。
 
 - 第一轮安全缓存清理：19.84 → 44.41 GB（删除 24.586 GB、51,783 文件）。
 - 转存 27 个目录：逻辑 63.461 GB、438,064 文件；C 盘 44.41 → 103.55 GB，**实际净增 59.14 GB**。逻辑量大于实际增量：`.openscience` 含硬链接，逻辑 7.461 GB 只实际多出约 3.88 GB。另有后台 VS 更新临时目录占用、随后清理约 2.73 GB。
-- 成功：`Videos`（346 文件全部 SHA-256 一致）、`.openscience`、`C:\Users\Public\TongYuan`、`.gradle`、`.vscode`、Doubao User Data、bililive、Android Studio、JetBrains、用户 Python、DingTalk、LarkShell、baidu、旧版 WeChat 运行组件、QQEX、ACLOS、BambuStudio×2、WeMeet、QQMusic、Lingma、Qoder、`.p2`、TslGame、Meitu、qq-play、Hujiang 等；WeGame 未搬迁。
+- 成功（v1.0.0 历史，含现已硬拒绝的目录，勿照搬）：`Videos`（346 文件全部 SHA-256 一致）、`.openscience`、`C:\Users\Public\TongYuan`、`.gradle`、`.vscode`、Doubao User Data、bililive、Android Studio、JetBrains、用户 Python、DingTalk、LarkShell、baidu、旧版 WeChat 运行组件、QQEX、ACLOS、BambuStudio×2、WeMeet、QQMusic、Lingma、Qoder、`.p2`、TslGame、Meitu、qq-play、Hujiang 等；WeGame 未搬迁。
 - 失败但有收获：`WeGame` 的 `qblink_update_x64\...\WidevineCdm\4.10.2830.100` Access denied，robocopy 退出码 9，只复制 14503/14509 个文件；**未把半成品当成功**，保留 C 源目录，删除了 D 半成品。百度网盘迁移成功但 shell 扩展 `YunShellExtV164.dll`（2.52 MB）被 Explorer 占用，备份残留 `baidu.__dsh_moving__`；状态 `moved_with_residue`，可用重启后手动删。
 - `AppData\Local\Feishu`、`DingTalk_91` 等原本已是以前的 junction，不重复搬。主要微信/QQ/钉钉聊天记录在 D/E 盘，未重复迁移。
 - 详细经过与数据见 [references/case-2026-12-25.md](references/case-2026-12-25.md)。

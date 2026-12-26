@@ -6,6 +6,7 @@ param(
 )
 
 # Safe, allow-listed cleanup for Windows 10/11.
+# v1.2.0: verify LOCALAPPDATA / ProgramData reside on the system drive.
 # Default is preview only. Pass -Execute to delete the unlocked, eligible files.
 # It never touches personal media/documents, chat databases, Recycle Bin,
 # installed programs, the page file, hibernation file, WinSxS or Windows Installer.
@@ -17,6 +18,13 @@ $L = $env:LOCALAPPDATA
 $P = $env:ProgramData
 $sysDrive = $env:SystemDrive.TrimEnd(':')
 if ([string]::IsNullOrWhiteSpace($L) -or [string]::IsNullOrWhiteSpace($P)) { throw 'LOCALAPPDATA / ProgramData is not available.' }
+$sysRoot = $env:SystemDrive.TrimEnd(':') + ':\'
+foreach ($base in @($L, $P)) {
+    $fullBase = [System.IO.Path]::GetFullPath($base)
+    if (-not $fullBase.StartsWith($sysRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Cache root must reside on the system drive ($sysRoot): $fullBase"
+    }
+}
 if ([string]::IsNullOrWhiteSpace($ResultPath)) { $ResultPath = Join-Path (Get-Location).Path 'c-drive-cleanup-result.json' }
 if (-not [System.IO.Path]::IsPathRooted($ResultPath)) { $ResultPath = Join-Path (Get-Location).Path $ResultPath }
 
