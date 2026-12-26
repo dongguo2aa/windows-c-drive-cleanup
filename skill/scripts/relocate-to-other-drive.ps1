@@ -350,7 +350,7 @@ foreach ($target in $targets) {
             $cmdSafe = Test-CmdSafePath -Path $backup
             try { [System.IO.Directory]::Delete($backup, $true) } catch { if ($cmdSafe) { & cmd.exe /c rd /s /q "$backup" | Out-Null } }
             if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
-            if (Test-Path -LiteralPath $backup -and $cmdSafe) { & attrib.exe -R -S -H "$backup\*" /S /D | Out-Null; & cmd.exe /c rd /s /q "$backup" | Out-Null }
+            if ((Test-Path -LiteralPath $backup) -and $cmdSafe) { & attrib.exe -R -S -H "$backup\*" /S /D | Out-Null; & cmd.exe /c rd /s /q "$backup" | Out-Null }
             if (Test-Path -LiteralPath $backup) {
                 $left = [long](Get-ChildItem -LiteralPath $backup -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
                 $rec.BackupBytesRemaining = $left

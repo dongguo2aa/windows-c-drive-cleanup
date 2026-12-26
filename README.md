@@ -73,7 +73,8 @@ windows-c-drive-cleanup/
 
 ## 已验证情况
 
-- v1.2.0：两个脚本通过 PowerShell Parser 语法检查且保持纯 ASCII；红线函数 12 项路径/同盘/全量哈希判定用例全部通过；清单比较容差（±2 秒）与 `cmd` 特殊字符防护单测通过；删除了 `SKILL.md` 中脚本外清理安装临时目录的口子，并补充 junction 撤销流程。
+- v1.2.1：修复 v1.2.0 在备份已成功删除后的 `Test-Path ... -and` 参数解析错误（该错误会让已完成的迁移被误报为 failed）。修复后通过真实合成目录端到端测试：预览不改动源 → `-Execute` 复制、校验、SHA-256、建立 junction、删除备份并返回 `moved` → 重复执行返回 `already_moved`；当前工作目录检查与 `Documents` 等红线拒绝也通过。
+- v1.2.0：两个脚本通过 PowerShell Parser 语法检查且保持纯 ASCII；新增遍历错误收集、时间戳容差（±2 秒）、备份删除前校验、`cmd` 特殊字符防护、当前工作目录拒绝；删除脚本外清理安装临时目录的口子，并补充 junction 撤销流程。**v1.2.0 的转存成功分支有缺陷，请使用 v1.2.1。**
 - v1.1.0：frontmatter 权限标记解析为 `modelInvocable: false, userInvocable: true`，模型技能目录不收录，用户 `/windows-c-drive-cleanup` 调用仍可用。
 - 红线自测：`Documents` 被硬拒绝且未建立 junction；`C:\Users\Public` 非个人临时目录在 `fullHash: true` 下可预览、复制、SHA-256、建立 junction，重复运行返回 `already_moved`。
 - 历史实测：清理脚本释放 24.62 GB；27 个目录、63.46 GB 逻辑大小、438,064 个文件转存；C 盘可用空间从 19.84 GB 提升到 103.55 GB；视频目录 346 个文件全部 SHA-256 一致。
